@@ -1,7 +1,10 @@
 """Invitation-only WSGI preview. Run behind managed HTTPS using one Gunicorn worker.
 No live road, resort or routing calls in this hosted release pending provider clearance.
 """
-import base64, binascii, hmac, json, mimetypes, os, threading, time
+import base64, binascii, hmac, json, mimetypes, os, threading, time, logging, socket, ssl
+from urllib.error import HTTPError, URLError
+
+log = logging.getLogger("gunicorn.error")
 from collections import deque
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -49,7 +52,7 @@ def application(env,start):
         start(status,headers+list(extra)); return [b'' if method=='HEAD' else data]
     def error(status,reason,extra=()): return respond(status,{'error':True,'reason':reason},extra=extra)
     if method not in ('GET','HEAD'): return error('405 Method Not Allowed','Read-only preview',(('Allow','GET, HEAD'),))
-    if path=='/api/health': return respond('200 OK',{'version':'0.14','server':'ok','provider_status':'not tested'})
+    if path=='/api/health': return respond('200 OK',{'version':'0.14.1','server':'ok','provider_status':'not tested'})
     secret=os.environ.get('BETA_PASSWORD','')
     hosts={h.strip().lower() for h in (os.environ.get('RENDER_EXTERNAL_HOSTNAME','')+','+os.environ.get('ALLOWED_HOSTS','')).split(',') if h.strip()}
     if len(secret)<16 or not hosts: return error('503 Service Unavailable','Preview access is not configured.')
@@ -71,7 +74,30 @@ def application(env,start):
             body,stamp,hit=cache.get(key)
             return respond('200 OK',body,extra=(('X-FC-Retrieved-At',stamp),('X-FC-Cache','hit' if hit else 'miss')))
         except Limit as e: return error('429 Too Many Requests',str(e), (('Retry-After','60'),))
-        except Exception: return error('502 Bad Gateway','Weather provider unavailable. Retry later.')
+        except HTTPError as e:
+            log.warning('First Chair weather upstream HTTP %s', e.code)
+            if e.code == 429:
+                return error('503 Service Unavailable','Open-Meteo HTTP 429: provider rate limit. Retry later.',(('Retry-After','60'),))
+            return error('502 Bad Gateway',f'Open-Meteo returned HTTP {e.code}.')
+        except URLError as e:
+            reason = e.reason
+            kind = ('TLS certificate verification failed' if isinstance(reason, ssl.SSLCertVerificationError) else
+                    'DNS lookup failed' if isinstance(reason, socket.gaierror) else
+                    'connection timed out' if isinstance(reason, TimeoutError) else type(reason).__name__)
+            log.warning('First Chair weather connection failure: %s',kind)
+            return error('502 Bad Gateway',f'Open-Meteo connection failed: {kind}.')
+        except TimeoutError:
+            log.warning('First Chair weather request timed out')
+            return error('504 Gateway Timeout','Weather request timed out. Retry later.')
+        except ssl.SSLError:
+            log.warning('First Chair weather TLS error')
+            return error('502 Bad Gateway','Open-Meteo TLS connection failed.')
+        except ValueError:
+            log.warning('First Chair weather response was invalid')
+            return error('502 Bad Gateway','Open-Meteo returned invalid forecast data.')
+        except Exception as e:
+            log.error('First Chair weather unexpected exception: %s',type(e).__name__)
+            return error('502 Bad Gateway',f'Weather proxy error: {type(e).__name__}.')
     name='index.html' if path=='/' else path.lstrip('/')
     if name not in STATIC or path not in ('/','/'+name): return error('404 Not Found','Not found')
     data=(ROOT/name).read_bytes()
