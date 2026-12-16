@@ -1,0 +1,4 @@
+FIRST CHAIR v0.14
+For online deployment: read HOSTING_GUIDE.md. Create a PRIVATE GitHub repository, upload the files from this folder, then configure a free Render Web Service with the documented settings. No password is included; set BETA_PASSWORD in Render only.
+For full local pilot: stop the old server, then run cd ~/Downloads/First_Chair_v14 && /usr/local/bin/python3 launch.py
+The hosted preview has weather, pass filters, logbook and official links. Automated road, routing and resort feeds are paused online pending permissions; local integrations remain available. This is not a public or production launch.
